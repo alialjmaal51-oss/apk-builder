@@ -1,0 +1,76 @@
+name: Build Native Android APK (Java / Kotlin)
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Detect Gradle project directory
+        id: detect_dir
+        run: |
+          if [ -f "gradlew" ] || [ -f "build.gradle" ] || [ -f "build.gradle.kts" ]; then
+            echo "gradle_dir=." >> $GITHUB_OUTPUT
+          elif [ -f "android/gradlew" ] || [ -f "android/build.gradle" ] || [ -f "android/build.gradle.kts" ]; then
+            echo "gradle_dir=android" >> $GITHUB_OUTPUT
+          else
+            echo "لم يتم العثور على مشروع Gradle صالح (تأكد من وجود build.gradle أو build.gradle.kts)"
+            exit 1
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        working-directory: ${{ steps.detect_dir.outputs.gradle_dir }}
+        run: |
+          chmod +x gradlew 2>/dev/null || true
+          if [ -f "gradlew" ]; then
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug
+          fi
+
+      - name: Sign Release APK with Keystore (if secrets exist)
+        if: secrets.KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' && secrets.KEY_PASSWORD != ''
+        working-directory: ${{ steps.detect_dir.outputs.gradle_dir }}
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+          if [ -f "gradlew" ]; then
+            ./gradlew assembleRelease \
+              -Pandroid.injected.signing.store.file=$(pwd)/release.keystore \
+              -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
+              -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
+              -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }}
+          else
+            gradle assembleRelease \
+              -Pandroid.injected.signing.store.file=$(pwd)/release.keystore \
+              -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
+              -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
+              -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }}
+          fi
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-android-apk
+          path: |
+            ${{ steps.detect_dir.outputs.gradle_dir }}/app/build/outputs/apk/debug/*.apk
+            ${{ steps.detect_dir.outputs.gradle_dir }}/app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
